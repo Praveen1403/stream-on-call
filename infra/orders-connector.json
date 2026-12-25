@@ -1,0 +1,21 @@
+{
+  "name": "orders",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "tasks.max": "1",
+    "database.hostname": "postgres",
+    "database.port": "5432",
+    "database.user": "debezium",
+    "database.password": "debezium-local",
+    "database.dbname": "shop",
+    "topic.prefix": "shop",
+    "table.include.list": "public.orders",
+    "message.key.columns": "public.orders:customer_id",
+    "plugin.name": "pgoutput",
+    "publication.name": "orders_pub",
+    "publication.autocreate.mode": "disabled",
+    "slot.name": "orders_slot", "errors.max.retries": "3",
+    "transforms": "unwrap",
+    "transforms.unwrap.type": "io.debezium.transforms.ExtractNewRecordState"
+  }
+}

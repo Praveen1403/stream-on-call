@@ -1,0 +1,9 @@
+FROM python:3.12.16-slim-bookworm
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev
+COPY app/ ./
+ENV PYTHONUNBUFFERED=1
+USER nobody
+ENTRYPOINT ["/app/.venv/bin/python"]
