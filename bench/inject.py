@@ -37,8 +37,6 @@ SERVICES = ["postgres", "kafka", "seaweedfs", "connect", "jobmanager", "taskmana
 NORMAL_ORDERS = {"ORDERS_PER_SECOND=5", "ORDERS_PER_BATCH=1", "CUSTOMERS="}
 
 admin = AdminClient(KAFKA)
-# reads by assign() and never commits, so no group shows up on the broker
-reader = Consumer(KAFKA | {"group.id": "console-consumer", "enable.auto.commit": False})
 
 
 # --- talking to the stack -------------------------------------------------------------------
@@ -85,7 +83,7 @@ def containers():
 
 def offsets(topic=ORDERS):
     """{partition: (first, end)}"""
-    return {p: reader.get_watermark_offsets(TopicPartition(topic, p), timeout=10) for p in PARTITIONS}
+    return tools._offsets(topic)  # a new reader each time: one kept for hours lost sight of the topic
 
 
 def committed(group=CONSUMER):
@@ -106,17 +104,21 @@ def lag():
 def scan(topic):
     """Every message now in the topic, as (partition, offset, value)."""
     bounds = {p: b for p, b in offsets(topic).items() if b[0] < b[1]}
+    # reads by assign() and never commits, so no group shows up on the broker
+    reader = Consumer(KAFKA | {"group.id": "console-consumer", "enable.auto.commit": False})
     reader.assign([TopicPartition(topic, p, first) for p, (first, _) in bounds.items()])
     rows, deadline = [], time.monotonic() + 60
-    while bounds:
-        assert time.monotonic() < deadline, f"could not read {topic} in 60 s"
-        for m in reader.consume(1000, timeout=1):
-            if m.error():
-                raise RuntimeError(m.error())
-            rows.append((m.partition(), m.offset(), json.loads(m.value())))
-            if m.partition() in bounds and m.offset() >= bounds[m.partition()][1] - 1:
-                del bounds[m.partition()]
-    reader.unassign()
+    try:
+        while bounds:
+            assert time.monotonic() < deadline, f"could not read {topic} in 60 s"
+            for m in reader.consume(1000, timeout=1):
+                if m.error():
+                    raise RuntimeError(m.error())
+                rows.append((m.partition(), m.offset(), json.loads(m.value())))
+                if m.partition() in bounds and m.offset() >= bounds[m.partition()][1] - 1:
+                    del bounds[m.partition()]
+    finally:
+        reader.close()
     return rows
 
 
