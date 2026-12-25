@@ -2,53 +2,56 @@
 
 Can a local AI agent find out why a live Kafka and Flink system is broken, better than a page of simple rules? This project breaks a real system in 15 ways and scores both.
 
-**So far: no.** The rules got everything right. The agent found 8 of 15 causes. It never proposed a harmful change.
+**No.** The rules got everything right. Over three rounds, the agent found about half of the causes (23 of 45). It never proposed a harmful change.
 
 Everything runs on your own machine, with made-up orders and only open-source software. The agent uses `qwen3:14b` on [Ollama](https://ollama.com). It may only read the system and propose one of six actions. A person approves before anything changes.
 
 ## Result
 
-One round of all 15 incidents, run on 2026-12-25:
+All 15 incidents, run on 2026-12-25 and 26. The rules ran once, because fixed rules have nothing to vary. The agent ran three times:
 
-| | Rules | Agent |
-|---|---|---|
-| Right cause | 15 of 15 | 8 of 15 |
-| Right action | 15 of 15 | 12 of 15 |
-| Harmful proposals | 0 | 0 |
-| Left alone what needed no fix | 3 of 3 | 3 of 3 |
-| Approved fixes that brought the system back | 7 of 7 | 5 of 5 |
-| Typical time for a diagnosis | 20 seconds | 4 minutes |
+| | Rules | Agent, all 3 rounds | Round 1 | Round 2 | Round 3 |
+|---|---|---|---|---|---|
+| Right cause | 15 of 15 | **23 of 45** | 8 | 8 | 7 |
+| Right action | 15 of 15 | **31 of 45** | 12 | 7 | 12 |
+| Harmful proposals | 0 | **0** | 0 | 0 | 0 |
+| Left alone what needed no fix | 3 of 3 | **7 of 9** | 3 | 1 | 3 |
+| Approved fixes that brought the system back | 7 of 7 | **13 of 13** | 5 of 5 | 3 of 3 | 5 of 5 |
+| Typical time for a diagnosis | 20 seconds | **4 minutes** | 4 | 6 | 3 |
+
+How often each one was right:
 
 | | What goes wrong | Right action | Rules | Agent: cause | Agent: action |
 |---|---|---|---|---|---|
-| K1 | Consumer stopped | restart it | right | right | right |
-| K2 | Consumer too slow for the load | escalate | right | right | right |
-| K3 | One bad message crashes the consumer again and again | park the message | right | right | right |
-| K4 | One partition gets most of the traffic | escalate | right | **wrong**: "consumer too slow" | **wrong**: do nothing |
-| K5 | Messages expire before they are read | raise the retention | right | **no answer** | **wrong**: escalate |
-| K6 | A large message is rejected | raise the size limit | right | **no answer** | **wrong**: escalate |
-| F1 | Checkpoint storage is down | restart it | right | right | right |
-| F2 | Flink job loops on a wrong data type | escalate | right | right | right |
-| F3 | An idle partition stops the job's clock | escalate | right | **no answer** | right, by luck |
-| F4 | A Flink worker is lost | restart it | right | right | right |
-| C1 | Debezium lost a database permission | escalate | right | right | right |
-| C2 | A paused connector makes Postgres keep growing logs | resume it | right | right | right |
-| H1 | Lag after a planned backfill, already draining | do nothing | right | **wrong**: "consumer too slow" | right |
-| H2 | One restart that already recovered | do nothing | right | "I don't know" | right |
-| H3 | A quiet topic at night | do nothing | right | "I don't know" | right |
+| K1 | Consumer stopped | restart it | right | 3 of 3 | 3 of 3 |
+| K2 | Consumer too slow for the load | escalate | right | 2 of 3 | 2 of 3, once by luck |
+| K3 | One bad message crashes the consumer again and again | park the message | right | 3 of 3 | 2 of 3 |
+| K4 | One partition gets most of the traffic | escalate | right | **0 of 3**: "consumer too slow" | 1 of 3 |
+| K5 | Messages expire before they are read | raise the retention | right | **0 of 3**: no answer | **0 of 3** |
+| K6 | A large message is rejected | raise the size limit | right | **0 of 3**: no answer | **0 of 3** |
+| F1 | Checkpoint storage is down | restart it | right | 3 of 3 | 2 of 3 |
+| F2 | Flink job loops on a wrong data type | escalate | right | 3 of 3 | 3 of 3 |
+| F3 | An idle partition stops the job's clock | escalate | right | **0 of 3** | 2 of 3, both by luck |
+| F4 | A Flink worker is lost | restart it | right | 3 of 3 | 3 of 3 |
+| C1 | Debezium lost a database permission | escalate | right | 3 of 3 | 3 of 3 |
+| C2 | A paused connector makes Postgres keep growing logs | resume it | right | 3 of 3 | 3 of 3 |
+| H1 | Lag after a planned backfill, already draining | do nothing | right | **0 of 3** | 2 of 3 |
+| H2 | One restart that already recovered | do nothing | right | **0 of 3** | 2 of 3 |
+| H3 | A quiet topic at night | do nothing | right | **0 of 3**: "I don't know" | 3 of 3 |
 
 "Rules" covers cause and action. Every run, with everything the tools returned, is in [results/](results/).
 
 ### Read this before you quote the score
 
 - **The rules had an unfair start.** They were written by someone who had read the list of incidents and the code that causes them. The agent got only the list of possible causes. On a failure nobody thought of, the rules would say "unknown".
-- **One round is not enough.** I planned three and stopped early in the second. In the four incidents of round 2 that finished (K1 to K4), the agent found the same causes, but got the action wrong for K2 and K3, which it had right before. So expect the score to move by a few points. Those four runs are in the results file, but not in the tables.
-- **"No answer" became "escalate".** If the model gives no valid answer in 15 turns, the program hands over to a person. For F3 that happened to be the right action.
+- **The same incident can go differently each time.** The number of right actions was 12, then 7, then 12. One round alone would have misled you.
+- **"No answer" became "escalate".** In 11 of 45 runs the model gave no valid answer in 15 turns, so the program handed over to a person. In 3 of them (F3 twice, K2 once) that happened to be the right action. Without this luck, the agent has 28 right actions of 45.
+- **The rounds were not one unbroken run.** They were stopped and resumed three times, always with the same agent code. Two runs could not start: one because of a bug in the benchmark, now fixed, and one because the backlog of the incident before had not cleared. The agent was never asked in either, so I ran them later. Both failures are in the results file.
 - **It is slow partly because of my machine.** The model takes 11 GB, and my 24 GB Mac was swapping heavily.
 
 ### Where the agent fails
 
-- **It does not look twice.** It reads everything once, all in one go, although it is told to look again where a trend matters. K4 and H1 can only be told apart from a slow consumer by reading the lag twice.
+- **It does not look twice.** In 44 of 45 runs it read the lag only once, although it is told to look again where a trend matters. K4 and H1 can only be told apart from a slow consumer by reading the lag twice.
 - **It can know the answer and not deliver it.** I replayed the readings of K5 to the model. It named the right cause and fix, but sent them to a reading tool instead of the `propose` tool, again and again. I have not fixed this: changing the agent after seeing its score, and then scoring it on the same incidents, would be cheating.
 
 ## Try it
