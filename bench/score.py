@@ -1,9 +1,9 @@
-"""Score a diagnoser on the 15 live incidents. PLAN.md defines the scoring.
+"""Score a diagnoser on the 15 live incidents. README.md explains the scoring.
 
     uv run python bench/score.py rules          all 15, or name some: rules K1 K3
-    uv run python bench/score.py llm            the agent: 3 rounds of all 15, about 3 hours
+    uv run python bench/score.py llm            the agent: 3 rounds of all 15, about 7 hours
     uv run python bench/score.py llm resume     go on with the last run after a stop
-    uv run python bench/score.py fixes          does each right action in PLAN.md fix its incident?
+    uv run python bench/score.py fixes          does each right action in README.md fix its incident?
 
 This file alone approves actions without a person. Results are appended, never rewritten.
 """
@@ -95,7 +95,7 @@ def fixed(name, seconds=300):
 
 def broken(name):
     """Start an incident on a healthy stack, wait for the symptom, return (start time, evidence)."""
-    inject.wait_healthy(420)
+    inject.wait_healthy(1200)  # K2 can leave 55,000 messages behind when the agent takes long
     since = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
     inject.INCIDENTS[name][1]()
     return since, inject.wait(inject.INCIDENTS[name][2], 240, "symptom")
@@ -121,7 +121,10 @@ def one(name, diagnose):
     bad = inject.bad_records()
     tools.set_since(since)
     read, started = Recorder(), time.monotonic()
-    answer = diagnose(read)
+    try:
+        answer = diagnose(read)
+    except Exception as error:  # no second try for a crash: it counts as no answer
+        answer = rules.answer("unknown", "escalate", f"it crashed: {type(error).__name__}")
     seconds = round(time.monotonic() - started, 1)
     line = {"incident": name, "started": since, "symptom": evidence, "answer": answer,
             "grade": grade(name, answer, bad), "seconds": seconds, "tool_calls": len(read.calls),
@@ -171,12 +174,15 @@ def score(who, names, resume=False):
 
 
 def table(who, run, version, lines):
-    done = [line for line in lines if "grade" in line]
+    done = [line for line in lines if "grade" in line and not line["leaks"]]
     print(f"\nrun {run}  {who} {version}")
     print(f"{'id':3} {'cause':8} {'action':7} {'harm':5} {'recovered':9} answer")
     for line in lines:
         if "grade" not in line:
             print(f"{line['incident']:3} did not run: {line['failed_to_run']}")
+            continue
+        if line["leaks"]:
+            print(f"{line['incident']:3} not counted, the answer leaked: {line['leaks'][0]}")
             continue
         g, a = line["grade"], line["answer"]
         args = "" if a["action"] == "escalate" else " ".join(str(v) for v in a["args"].values())
@@ -190,7 +196,7 @@ def table(who, run, version, lines):
 
 
 def fixes(names):
-    """Apply PLAN.md's right action, with approval, to each incident that has one."""
+    """Apply the right action, with approval, to each incident that has one."""
     results = {}
     for name in names or [n for n, (action, _) in TARGETS.items() if action in CHANGES]:
         action, args = TARGETS[name]

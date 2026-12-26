@@ -1,4 +1,6 @@
 """No Docker and no model: a script plays the model."""
+import contextlib
+import io
 import json
 import sys
 import unittest
@@ -64,6 +66,22 @@ class Agent(unittest.TestCase):
             self.run_to_question([PROPOSE])
             self.assertTrue(self.graph.invoke(Command(resume=said), agent.RUN)["outcome"]["rejected"], said)
         self.ran.assert_not_called()
+
+    def test_from_the_command_line_only_yes_runs_it(self):
+        propose = ("propose", {"cause": "retention_too_short", "action": "set_topic_config", "topic": tools.ORDERS,
+                               "name": "retention.ms", "value": 604_800_000, "why": "w"})
+        build = agent.build
+        for typed, runs in (("yes", 1), (" YES ", 1), ("no", 0), ("", 0), ("y", 0), ("yes please", 0), (EOFError, 0)):
+            self.ran.reset_mock()
+            out = io.StringIO()
+            with mock.patch.object(agent, "build", lambda show: build(self.read, Model([propose]))), \
+                    mock.patch("builtins.input", side_effect=[typed]), mock.patch.object(sys, "argv", ["agent"]), \
+                    contextlib.redirect_stdout(out):
+                self.assertEqual(agent.main(), 0)
+            self.assertEqual(self.ran.call_count, runs, typed)
+            # the person sees exactly what would run
+            for part in ("set_topic_config", tools.ORDERS, "retention.ms", "604800000"):
+                self.assertIn(part, out.getvalue())
 
     def test_escalate_and_no_action_ask_nothing(self):
         for action in ("escalate", "no_action"):

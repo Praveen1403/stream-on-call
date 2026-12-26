@@ -1,4 +1,4 @@
-"""Start, confirm and clear the 15 incidents in PLAN.md on the local stack.
+"""Start, confirm and clear the 15 incidents in README.md on the local stack.
 
     uv run python bench/inject.py start K1     break one thing
     uv run python bench/inject.py verify K1    is the symptom visible from outside? exit 0 yes, 1 no

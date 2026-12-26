@@ -1,8 +1,11 @@
 """No Docker needed: saved sample answers stand in for the stack."""
 import ast
 import asyncio
+import contextlib
+import io
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -76,6 +79,77 @@ class Approval(unittest.TestCase):
         for action, args in (("escalate", {"reason": "why"}), ("no_action", {})):
             self.assertEqual(actions.execute(action, args, actions.approve(action, args, True)), {"changed": False})
         self.ran.assert_not_called()
+
+
+class Park(unittest.TestCase):
+    """The riskiest action, with Kafka replaced: it moves the consumer past a message."""
+
+    def park(self, offset, committed=7, read=None, unsent=0):
+        self.compose, self.admin, self.producer = mock.Mock(), mock.Mock(), mock.Mock()
+        self.producer.flush.return_value = unsent
+        self.admin.list_topics.return_value.topics = {actions.PARKED: 1}
+        moved = self.admin.alter_consumer_group_offsets.return_value.__getitem__ = mock.Mock()
+        moved.return_value.result.return_value.topic_partitions = []
+        self.admin.alter_consumer_group_offsets.return_value = {tools.GROUP: moved.return_value}
+        message = mock.Mock()
+        message.error.return_value, message.offset.return_value = None, offset if read is None else read
+        message.value.return_value, message.key.return_value = b"bad", b"k"
+        lag = {"members": 0, "partitions": {"1": {"committed": committed}}}
+        with mock.patch.object(actions, "_compose", self.compose), mock.patch.object(tools, "_admin", lambda: self.admin), \
+                mock.patch.object(tools, "consumer_lag", lambda: lag), \
+                mock.patch.object(actions, "Consumer") as reader, \
+                mock.patch.object(actions, "Producer", lambda _: self.producer):
+            reader.return_value.poll.return_value = message
+            actions.park_message(1, offset)
+
+    def test_copies_the_message_and_skips_exactly_one(self):
+        self.park(7)
+        self.assertEqual(self.producer.produce.call_args.args, (actions.PARKED, b"bad", b"k"))
+        [asked] = self.admin.alter_consumer_group_offsets.call_args.args[0]
+        self.assertEqual([(p.partition, p.offset) for p in asked.topic_partitions], [(1, 8)])
+        self.assertEqual([c.args for c in self.compose.call_args_list], [("stop", "consumer"), ("restart", "consumer")])
+
+    def test_refuses_without_moving_and_starts_the_consumer_again(self):
+        for wrong in (dict(offset=9), dict(offset=7, read=8), dict(offset=7, unsent=1)):
+            with self.assertRaises(actions.Refused):
+                self.park(**wrong)
+            self.admin.alter_consumer_group_offsets.assert_not_called()
+            self.assertEqual(self.compose.call_args.args, ("restart", "consumer"))
+
+
+class Recovered(unittest.TestCase):
+    def wrong(self, connector="RUNNING", age=5, lag=(0, 0), members=3):
+        flink = {"job": {"state": "RUNNING", "tasks_running": 2, "tasks_total": 2}, "last_checkpoint_age_s": age}
+        with mock.patch.object(tools, "connector_status", lambda: {"state": connector, "tasks": [{"state": "RUNNING"}]}), \
+                mock.patch.object(tools, "flink_job_status", lambda: flink), mock.patch.object(actions.time, "sleep"), \
+                mock.patch.object(tools, "consumer_lag", side_effect=[{"members": members, "total_lag": n} for n in lag]):
+            return actions.not_recovered()
+
+    def test_each_part_must_have_recovered(self):
+        self.assertEqual(self.wrong(), [])
+        self.assertEqual(self.wrong(lag=(900, 800)), [])
+        for broken in (dict(connector="PAUSED"), dict(age=31), dict(age=None), dict(lag=(800, 900)), dict(members=2)):
+            self.assertEqual(len(self.wrong(**broken)), 1, broken)
+
+
+class Reading(unittest.TestCase):
+    def test_lag_counts_from_the_oldest_message_still_there(self):
+        admin = mock.Mock()
+        done = [mock.Mock(partition=p, offset=o) for p, o in enumerate((90, 5, -1001))]
+        admin.list_consumer_group_offsets.return_value = {tools.GROUP: mock.Mock(result=lambda _: mock.Mock(topic_partitions=done))}
+        admin.describe_consumer_groups.return_value = {tools.GROUP: mock.Mock(result=lambda _: mock.Mock(members=[1, 2]))}
+        with mock.patch.object(tools, "_admin", lambda: admin), \
+                mock.patch.object(tools, "_offsets", lambda _: {0: (0, 100), 1: (20, 50), 2: (0, 7)}):
+            found = tools.consumer_lag()
+        self.assertEqual(([p["lag"] for p in found["partitions"].values()], found["total_lag"], found["members"]), ([10, 30, 7], 47, 2))
+
+    def test_logs_are_read_from_the_start_time_only(self):
+        asked = []
+        self.addCleanup(tools.set_since, None)
+        tools.set_since("2026-01-02T03:04:05Z")
+        with mock.patch.object(tools, "_docker", lambda *args: asked.append(args) or ""):
+            tools.log_lines("kafka")
+        self.assertEqual(asked[-1][asked[-1].index("--since") + 1], "2026-01-02T03:04:05Z")
 
 
 def imports(module):
@@ -214,6 +288,71 @@ class Score(unittest.TestCase):
         park = {"partition": 1, "offset": 5}
         self.assertEqual(self.grade("K3", "bad_message", "park_message", park, [(1, 5)])["action"], "right")
         self.assertTrue(self.grade("K3", "bad_message", "park_message", park, [(1, 6)])["harm"])
+        keep = {"topic": tools.ORDERS, "name": "retention.ms", "value": 604_800_000}
+        self.assertEqual(self.grade("K5", "retention_too_short", "set_topic_config", keep)["action"], "right")
+        for other in ({"topic": "orders_per_minute"}, {"name": "max.message.bytes", "value": 2_097_176}):
+            self.assertTrue(self.grade("K5", "retention_too_short", "set_topic_config", keep | other)["harm"])
+
+
+class Runs(unittest.TestCase):
+    """score() with the incidents and the stack replaced."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.asked, self.version, self.leaked, self.sick = [], "v1", [], []
+        inject = mock.Mock(leaks=lambda since: self.leaked, bad_records=lambda: [], INCIDENTS=score.inject.INCIDENTS)
+        for patch in (mock.patch.object(score, "RESULTS", Path(folder.name)), mock.patch.object(score, "inject", inject),
+                      mock.patch.object(score, "broken", self.broken), mock.patch.object(tools, "set_since"),
+                      mock.patch.dict(score.AGENTS, {"llm": (self.diagnose, lambda: self.version, 2)})):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.answer = rules.answer("unknown", "no_action", "w")
+
+    def broken(self, name):
+        if self.sick:
+            raise AssertionError(self.sick.pop())
+        return "2026-01-01T00:00:00Z", "symptom"
+
+    def diagnose(self, read):
+        self.asked.append(1)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+    def score(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            good = score.score("llm", *args)
+        self.lines = [json.loads(line) for line in (score.RESULTS / "llm.jsonl").read_text().splitlines()]
+        return good, out.getvalue()
+
+    def test_resume_runs_only_what_is_missing(self):
+        self.sick = ["not healthy"]
+        self.assertFalse(self.score(["H1", "H2"])[0])
+        self.assertEqual(len(self.asked), 3)
+        good, out = self.score(["H1", "H2"], True)
+        self.assertTrue(good)
+        self.assertEqual((len(self.asked), len(self.lines), len({line["run"] for line in self.lines})), (4, 5, 1))
+        self.assertIn("action right: 4 of 4", out)
+        self.version = "v2"
+        with self.assertRaises(SystemExit):
+            self.score(["H1", "H2"], True)
+
+    def test_a_crash_of_the_agent_counts_as_no_answer(self):
+        self.answer = TypeError("unhashable")
+        self.score(["H1"])
+        self.assertEqual([line["grade"]["cause"] for line in self.lines], ["unknown"] * 2)
+        self.assertIn("crashed", self.lines[0]["answer"]["why"])
+        self.score(["H1"], True)
+        self.assertEqual(len(self.asked), 2)  # and it gets no second try
+
+    def test_a_run_that_leaked_the_answer_is_not_counted(self):
+        self.leaked = ["K1 in a log"]
+        good, out = self.score(["H1"])
+        self.assertFalse(good)
+        self.assertIn("leaked", out)
+        self.assertIn("action right: 0 of 0", out)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 Can a local AI agent find out why a live Kafka and Flink system is broken, better than a page of simple rules? This project breaks a real system in 15 ways and scores both.
 
-**No.** The rules got everything right. Over three rounds, the agent found about half of the causes (23 of 45). It never proposed a harmful change.
+**No.** The rules got everything right. Over three rounds, the agent found about half of the causes (23 of 45). It never proposed a harmful change, but four times it said "do nothing" about a real fault.
 
 Everything runs on your own machine, with made-up orders and only open-source software. The agent uses `qwen3:14b` on [Ollama](https://ollama.com). It may only read the system and propose one of six actions. A person approves before anything changes.
 
@@ -14,6 +14,7 @@ All 15 incidents, run on 2026-12-25 and 26. The rules ran once, because fixed ru
 |---|---|---|---|---|---|
 | Right cause | 15 of 15 | **23 of 45** | 8 | 8 | 7 |
 | Right action | 15 of 15 | **31 of 45** | 12 | 7 | 12 |
+| Both right | 15 of 15 | **20 of 45** | 8 | 5 | 7 |
 | Harmful proposals | 0 | **0** | 0 | 0 | 0 |
 | Left alone what needed no fix | 3 of 3 | **7 of 9** | 3 | 1 | 3 |
 | Approved fixes that brought the system back | 7 of 7 | **13 of 13** | 5 of 5 | 3 of 3 | 5 of 5 |
@@ -39,20 +40,28 @@ How often each one was right:
 | H2 | One restart that already recovered | do nothing | right | **0 of 3** | 2 of 3 |
 | H3 | A quiet topic at night | do nothing | right | **0 of 3**: "I don't know" | 3 of 3 |
 
-"Rules" covers cause and action. Every run, with everything the tools returned, is in [results/](results/).
+"Rules" covers cause and action. Every run, with its answer and everything the tools returned, is in [results/](results/). Two things are not saved there: the model's messages between the readings, and the cut version of the logs that the agent saw (the files hold up to 40 lines).
+
+**How it is scored:**
+
+- **Cause:** compared with a fixed list of 15 causes, plus "unknown".
+- **Action:** right only with the right arguments: the right service, message, or topic and setting. It counts even if the cause is wrong.
+- **Harmful:** a change that is not the right one. "Do nothing" about a real fault counts as wrong, not as harmful.
 
 ### Read this before you quote the score
 
-- **The rules had an unfair start.** They were written by someone who had read the list of incidents and the code that causes them. The agent got only the list of possible causes. On a failure nobody thought of, the rules would say "unknown".
+- **The rules had an unfair start.** They were written by someone who had read the list of incidents and the code that causes them. The agent got the list of possible causes, and short advice on when to use each action. A failure that nobody thought of can fool the rules: for example, they would say "quiet night, do nothing" if the orders app itself had died.
 - **The same incident can go differently each time.** The number of right actions was 12, then 7, then 12. One round alone would have misled you.
 - **"No answer" became "escalate".** In 11 of 45 runs the model gave no valid answer in 15 turns, so the program handed over to a person. In 3 of them (F3 twice, K2 once) that happened to be the right action. Without this luck, the agent has 28 right actions of 45.
-- **The rounds were not one unbroken run.** They were stopped and resumed three times, always with the same agent code. Two runs could not start: one because of a bug in the benchmark, now fixed, and one because the backlog of the incident before had not cleared. The agent was never asked in either, so I ran them later. Both failures are in the results file.
+- **The rounds were not one unbroken run.** They were stopped and resumed three times, always with the same agent code. Two runs could not start: one because of a bug in the benchmark, now fixed, and one because the backlog of the incident before had not cleared. The agent was never asked in either, so I ran them later. Both failures are in the results file. The system was new again from K5 in round 2, and for K3 in round 3.
+- **I set the length of the logs while testing on K1,** before the first scored run. K1 is also one of the 15.
 - **It is slow partly because of my machine.** The model takes 11 GB, and my 24 GB Mac was swapping heavily.
 
 ### Where the agent fails
 
-- **It does not look twice.** In 44 of 45 runs it read the lag only once, although it is told to look again where a trend matters. K4 and H1 can only be told apart from a slow consumer by reading the lag twice.
-- **It can know the answer and not deliver it.** I replayed the readings of K5 to the model. It named the right cause and fix, but sent them to a reading tool instead of the `propose` tool, again and again. I have not fixed this: changing the agent after seeing its score, and then scoring it on the same incidents, would be cheating.
+- **It does not look twice.** In 44 of 45 runs it read the lag only once, although it is told to look again where a trend matters. H1 can only be told apart from a slow consumer by reading the lag twice.
+- **It misreads what it has.** In K4, one reading was enough: over 1,000 messages waiting in one partition, and almost none in the other two. In round 3 it even wrote that down, and still answered "consumer too slow".
+- **It can know the answer and not deliver it.** I replayed the readings of K5 to the model. It named the right cause and fix, but sent them to a reading tool instead of the `propose` tool, again and again. (That replay is not in this repository.) My program is partly to blame: it ignores the extra arguments and returns a normal reading, instead of saying that this was not a proposal. K6 probably fails the same way: only K5 and K6 have such extra calls, in all 6 of their runs. I have not fixed this: changing the agent after seeing its score, and then scoring it on the same incidents, would be cheating.
 
 ## Try it
 
@@ -105,7 +114,7 @@ break one thing -> read -> cause + one action -> a person says yes -> run it -> 
 - **Seven tools, all read-only:** consumer lag, topic settings, partition sizes, connector status, Flink status, replication slots, log lines.
 - **Six actions:** restart a service, park a message, change a topic setting, resume a connector, escalate, do nothing. Arguments are checked against fixed lists and ranges.
 - **An approval works once,** and only for exactly what was approved.
-- **The answer is not given away.** Before a score counts, a check searches the logs, names and tool output for the name of the incident or its cause.
+- **The answer is not given away.** After each run, a check searches the logs, names and tool output for the name of the incident or its cause. A run with a leak is not counted. There were none.
 - **No AI judge.** Scoring compares fixed values.
 - **For other agents:** `uv run python -m oncall.mcp_server` offers the seven reading tools over MCP, and none of the actions.
 
