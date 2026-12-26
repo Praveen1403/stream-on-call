@@ -65,7 +65,9 @@ How often each one was right:
 
 ## Try it
 
-You need Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. I only ran this on macOS, on an Apple M5 with 24 GB. Close other big programs first.
+You need Docker with 8 GB of memory, [Ollama](https://ollama.com), [uv](https://docs.astral.sh/uv/getting-started/installation/) and `make`. Close other big programs first. I ran it on macOS, on an Apple M5 with 24 GB. On Ubuntu 24.04 (ARM), in a container with its own Docker Engine, I only started the system and broke it with K1; I did not run the agent there.
+
+On Windows, use [WSL 2](https://learn.microsoft.com/windows/wsl/install) and clone the project inside it, not under `/mnt/c`. I have not tested that.
 
 ```sh
 ollama pull qwen3:14b

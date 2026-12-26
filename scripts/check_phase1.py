@@ -69,8 +69,12 @@ def job():
 def sample():
     print(run("docker", "stats", "--no-stream", "--format", "{{.Name}}\t{{.MemUsage}}"), end="")
     print(run("ollama", "ps"), end="")
-    print(run("sysctl", "-n", "vm.swapusage"), end="")
-    print(run("memory_pressure", "-Q"), end="", flush=True)
+    if sys.platform == "darwin":
+        print(run("sysctl", "-n", "vm.swapusage"), end="")
+        print(run("memory_pressure", "-Q"), end="")
+    else:
+        print(run("free", "-m"), end="")
+    sys.stdout.flush()
 
 
 def main():
